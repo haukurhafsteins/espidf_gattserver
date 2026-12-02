@@ -9,6 +9,7 @@
 #include "gattserver.h"
 #include "gattserver_connection_state.hpp"
 #include "gattserver_bond_reset.hpp"
+#include "gattserver_advertising_retry.hpp"
 #include "host/ble_store.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_npl.h"
@@ -18,6 +19,8 @@ static const char *TAG = "GAP";
 static gattserver::BondReset g_bond_reset;
 static std::atomic<uint32_t> g_bond_evictions{0}, g_bond_deletions{0};
 static ble_npl_callout g_bond_reset_work;
+static ble_npl_callout g_advertising_work;
+static gattserver::AdvertisingRetry g_advertising_retry;
 static gatt_bond_reset_cb_t g_bond_reset_complete = nullptr;
 static uint8_t own_addr_type;
 uint16_t g_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -434,9 +437,9 @@ int gap_bleprph_event_cb(struct ble_gap_event *event, void *arg)
 //     assert(rc == 0);
 // }
 
-int gap_advertise(void)
+static int gap_advertise_once()
 {
-    if (!g_bond_reset.advertisingAllowed() || g_conn_handle != BLE_HS_CONN_HANDLE_NONE) return 0;
+    if (ble_gap_adv_active()) return 0;
     struct ble_hs_adv_fields fields;
     const char *name;
     int rc;
@@ -523,6 +526,17 @@ int gap_advertise(void)
     return 0;
 }
 
+int gap_advertise(void) {
+    return g_advertising_retry.run(g_bond_reset.advertisingAllowed(),
+        g_conn_handle != BLE_HS_CONN_HANDLE_NONE,
+        [] { return gap_advertise_once(); },
+        [](unsigned delay) {
+            const int rc = ble_npl_callout_reset(&g_advertising_work, ble_npl_time_ms_to_ticks32(delay));
+            if (rc != 0) MODLOG_DFLT(ERROR, "advertising retry scheduling failed; rc=%d\n", rc);
+        });
+}
+static void advertising_work(ble_npl_event *) { (void)gap_advertise(); }
+
 int gap_bond_store_status(struct ble_store_status_event *event, void *arg)
 {
     int before = 0, after = 0;
@@ -560,7 +574,10 @@ struct BondResetDriver {
         return rc == BLE_HS_EALREADY ? 0 : rc;
     }
     bool hasConnection() { return g_conn_handle != BLE_HS_CONN_HANDLE_NONE; }
-    int disconnect() { return ble_gap_terminate(g_conn_handle, BLE_ERR_REM_USER_CONN_TERM); }
+    int disconnect() {
+        const int rc = ble_gap_terminate(g_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        return rc == BLE_HS_ENOTCONN ? 0 : rc;
+    }
     int clearBonds() {
         ble_addr_t peers[MYNEWT_VAL(BLE_STORE_MAX_BONDS)]{};
         int count = 0;
@@ -589,7 +606,7 @@ void bond_reset_work(ble_npl_event *) {
     const auto result = g_bond_reset.step(driver);
     if (result == gattserver::ResetStep::pending) {
         if (ble_npl_callout_reset(&g_bond_reset_work, ble_npl_time_ms_to_ticks32(20)) == 0) return;
-        g_bond_reset.queueFailed();
+        g_bond_reset.queueFailed(driver);
     }
     const auto completed = g_bond_reset_complete;
     g_bond_reset_complete = nullptr;
@@ -597,6 +614,7 @@ void bond_reset_work(ble_npl_event *) {
 }
 }
 void gap_bond_control_init(void) {
+    ble_npl_callout_init(&g_advertising_work, nimble_port_get_dflt_eventq(), advertising_work, nullptr);
     ble_npl_callout_init(&g_bond_reset_work, nimble_port_get_dflt_eventq(), bond_reset_work, nullptr);
 }
 esp_err_t gattserver_reset_bonds(gatt_bond_reset_cb_t completion) {
@@ -606,7 +624,8 @@ esp_err_t gattserver_reset_bonds(gatt_bond_reset_cb_t completion) {
     // Delay lets the ATT write response leave the host before disconnection.
     if (ble_npl_callout_reset(&g_bond_reset_work, ble_npl_time_ms_to_ticks32(20)) == 0) return ESP_OK;
     g_bond_reset_complete = nullptr;
-    g_bond_reset.queueFailed();
+    BondResetDriver driver;
+    g_bond_reset.queueFailed(driver);
     return ESP_FAIL;
 }
 

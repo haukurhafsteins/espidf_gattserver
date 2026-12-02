@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <zephyr/settings/settings.h>
 #include "gattserver_bond_reset.hpp"
+#include "gattserver_advertising_retry.hpp"
 
 #include <zephyr/bluetooth/att.h>
 #include <zephyr/bluetooth/bluetooth.h>
@@ -122,11 +123,11 @@ size_t g_service_count = 0;
 size_t g_param_count = 0;
 size_t g_attribute_count = 0;
 char g_name[kMaxNameLength + 1] = "URUwear";
-bool g_started = false;
+std::atomic<bool> g_started{false};
 bool g_callbacks_registered = false;
 bool g_service_change_scheduled = false;
 bool g_service_change_applied = false;
-bool g_advertising = false;
+std::atomic<bool> g_advertising{false};
 gattserver::BondReset g_bond_reset;
 std::atomic<uint16_t> g_bond_count{0};
 std::atomic<uint32_t> g_bond_deletions{0};
@@ -394,12 +395,9 @@ void request_link_parity(bt_conn *connection)
 #endif
 }
 
-int start_advertising()
+int start_advertising_once()
 {
-    if (!g_started || g_advertising || !g_bond_reset.advertisingAllowed())
-    {
-        return 0;
-    }
+    if (g_advertising) return 0;
 
     const uint8_t flags = BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR;
     const uint8_t name_length = static_cast<uint8_t>(strlen(g_name));
@@ -446,12 +444,28 @@ int start_advertising()
     return result;
 }
 
-void advertising_work_handler(k_work *)
-{
-    (void)start_advertising();
+int start_advertising();
+void advertising_work_handler(k_work *) { (void)start_advertising(); }
+K_WORK_DELAYABLE_DEFINE(g_advertising_work, advertising_work_handler);
+gattserver::AdvertisingRetry g_advertising_retry;
+
+int start_advertising() {
+    auto *conn = active_connection_ref();
+    const bool connected = conn != nullptr;
+    if (conn) bt_conn_unref(conn);
+    return g_advertising_retry.run(g_started && g_bond_reset.advertisingAllowed(), connected,
+        [] { return start_advertising_once(); },
+        [](unsigned delay) {
+            const int rc = k_work_reschedule(&g_advertising_work, K_MSEC(delay));
+            if (rc < 0) LOG_ERR("Advertising retry scheduling failed: %d", rc);
+        });
 }
 
-K_WORK_DEFINE(g_advertising_work, advertising_work_handler);
+// A single-connection pool may still be full in disconnected(). Try again once
+// the stack releases its last reference, including failed connection attempts.
+void recycled() {
+    if (g_started) (void)k_work_reschedule(&g_advertising_work, K_NO_WAIT);
+}
 
 // bt_unpair() in this SDK discards some settings-delete errors. Confirm that
 // the bond/CCCD settings subtrees are empty without reading any key values.
@@ -461,7 +475,7 @@ int persisted_entry(const char *, size_t len, settings_read_cb, void *, void *co
 }
 struct BondResetDriver {
     int stopAdvertising() {
-        (void)k_work_cancel(&g_advertising_work);
+        (void)k_work_cancel_delayable(&g_advertising_work);
         const int rc = bt_le_adv_stop();
         if (rc == 0 || rc == -EALREADY) { g_advertising = false; return 0; }
         return rc;
@@ -504,7 +518,7 @@ void bond_reset_work_handler(k_work *) {
     const auto result = g_bond_reset.step(driver);
     if (result == gattserver::ResetStep::pending) {
         if (k_work_reschedule(&g_bond_reset_work, K_MSEC(20)) >= 0) return;
-        g_bond_reset.queueFailed();
+        g_bond_reset.queueFailed(driver);
     }
     const auto completed = g_bond_reset_complete;
     g_bond_reset_complete = nullptr;
@@ -518,7 +532,7 @@ void connected(bt_conn *connection, uint8_t error)
     if (error != 0)
     {
         LOG_WRN("Connection failed: 0x%02x", error);
-        (void)k_work_submit(&g_advertising_work);
+        (void)k_work_reschedule(&g_advertising_work, K_NO_WAIT);
         return;
     }
 
@@ -553,7 +567,7 @@ void disconnected(bt_conn *connection, uint8_t reason)
     }
     if (g_started)
     {
-        (void)k_work_submit(&g_advertising_work);
+        (void)k_work_reschedule(&g_advertising_work, K_NO_WAIT);
     }
 }
 
@@ -580,6 +594,7 @@ void le_data_len_updated(bt_conn *connection, bt_conn_le_data_len_info *)
 bt_conn_cb g_connection_callbacks = {
     .connected = connected,
     .disconnected = disconnected,
+    .recycled = recycled,
     .le_param_updated = le_param_updated,
 #if defined(CONFIG_BT_USER_PHY_UPDATE)
     .le_phy_updated = le_phy_updated,
@@ -1188,6 +1203,7 @@ void gattserver_start(const char *name)
 #if defined(CONFIG_BT_SMP)
         result = bt_conn_auth_info_cb_register(&g_bond_callbacks);
         if (result != 0) {
+            LOG_ERR("Bond callback registration failed: %d", result);
             bt_conn_cb_unregister(&g_connection_callbacks);
             return;
         }
@@ -1208,11 +1224,8 @@ void gattserver_start(const char *name)
     g_service_change_applied = g_service_change_scheduled;
     refresh_bond_count();
     g_started = true;
-    if (start_advertising() != 0)
-    {
-        g_started = false;
-        unregister_services();
-    }
+    // Keep registered services available while a transient start is retried.
+    (void)start_advertising();
 }
 
 void gattserver_stop()
@@ -1223,7 +1236,7 @@ void gattserver_stop()
         return;
     }
     g_started = false;
-    (void)k_work_cancel(&g_advertising_work);
+    (void)k_work_cancel_delayable(&g_advertising_work);
     if (g_advertising)
     {
         const int result = bt_le_adv_stop();
@@ -1299,6 +1312,7 @@ esp_err_t gattserver_reset_bonds(gatt_bond_reset_cb_t completion) {
     g_bond_reset_complete = completion;
     if (k_work_reschedule(&g_bond_reset_work, K_MSEC(20)) >= 0) return ESP_OK;
     g_bond_reset_complete = nullptr;
-    g_bond_reset.queueFailed();
+    BondResetDriver driver;
+    g_bond_reset.queueFailed(driver);
     return ESP_FAIL;
 }

@@ -148,8 +148,14 @@ since boot, including across explicit pairing resets.
 `gattserver_reset_bonds` requires an encrypted link and an application-held
 exclusive activity lease. It accepts work for a backend queue and later invokes
 its completion callback. Acceptance is not deletion confirmation. Advertising
-stays disabled through disconnect and store cleanup, and stays disabled after
-failure. A caller must offer honest failure/restart recovery. The standard local
+stays disabled through disconnect and store cleanup. Failure reports false and
+increments the failure counter, then restores the normal advertising path even
+if cleanup was partial. If the link remains connected, its eventual disconnect
+restarts advertising. Both backends retry failed advertising starts with delays
+from 100 ms up to a capped 2 s. Nordic uses `BT_LE_ADV_CONN_ONE_TIME` so the stack
+cannot resume advertising during cleanup; its recycled connection callback also
+wakes the advertising worker after a single-connection pool becomes available.
+The standard local
 identity and unrelated application NVS data are retained. Zephyr verifies empty
 bond/CCCD settings entries because this SDK's unpair API discards some persistence
 errors. No keys or peer identities are exposed by this API.
@@ -161,9 +167,10 @@ validation after acknowledgement. This flag changes no attribute count and does
 not add a CCCD. A read callback sharing a command buffer should use
 `gattserver_set_value` to restore its readable snapshot length after a write.
 
-Validation for the bond-maintenance change: 14 host contracts; minimal-app
+Validation for the bond-maintenance change: 15 host contracts; minimal-app
 compile/link on ESP-IDF v5.4.4 (ESP32-S3) and NCS v2.9.1 (nRF5340 application core),
 with the Nordic SMP-enabled and disabled configurations. No hardware was flashed.
-The URU product's eight-phone CCCD capacity needs a separate preserving storage
-adjustment: the SDK's per-record NVS representation does not fit a full eight-phone
-subscription set plus radio calibration in its current 24 KiB partition.
+The URU product's bond capacity needs a separate scope decision: the SDK's per-record NVS representation does not fit a full eight-phone
+subscription set plus radio calibration in its current 24 KiB partition. A lower
+bond limit using unchanged persistence is under consideration; no migration is
+part of this dependency.
