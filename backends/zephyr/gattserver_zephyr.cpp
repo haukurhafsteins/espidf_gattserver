@@ -4,6 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <atomic>
+#include <initializer_list>
+#include <zephyr/settings/settings.h>
+#include "gattserver_bond_reset.hpp"
 
 #include <zephyr/bluetooth/att.h>
 #include <zephyr/bluetooth/bluetooth.h>
@@ -123,6 +127,38 @@ bool g_callbacks_registered = false;
 bool g_service_change_scheduled = false;
 bool g_service_change_applied = false;
 bool g_advertising = false;
+gattserver::BondReset g_bond_reset;
+std::atomic<uint16_t> g_bond_count{0};
+std::atomic<uint32_t> g_bond_deletions{0};
+gatt_bond_reset_cb_t g_bond_reset_complete = nullptr;
+
+#if defined(CONFIG_BT_SMP)
+void count_bond(const bt_bond_info *, void *context) {
+    ++*static_cast<uint16_t *>(context);
+}
+#endif
+// Called before advertising or at completed bond mutations, never by readers.
+void refresh_bond_count() {
+#if defined(CONFIG_BT_SMP)
+    uint16_t count = 0;
+    for (uint8_t id = 0; id < CONFIG_BT_ID_MAX; ++id)
+        bt_foreach_bond(id, count_bond, &count);
+    g_bond_count.store(count);
+#endif
+}
+#if defined(CONFIG_BT_SMP)
+void pairing_complete(bt_conn *, bool bonded) {
+    if (bonded) refresh_bond_count();
+}
+void bond_deleted(uint8_t, const bt_addr_le_t *) {
+    gattserver::saturatingIncrement(g_bond_deletions);
+    refresh_bond_count();
+}
+bt_conn_auth_info_cb g_bond_callbacks = {
+    .pairing_complete = pairing_complete,
+    .bond_deleted = bond_deleted,
+};
+#endif
 uint8_t g_last_disconnect_reason = 0;
 gatt_disconnect_cb_t g_disconnect_cb = nullptr;
 gatt_notify_attempt_cb_t g_notify_attempt_cb = nullptr;
@@ -221,6 +257,8 @@ ssize_t write_value(bt_conn *,
     {
         return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     }
+    if ((param->flags & GATT_CHR_F_WRITE_SYNC) != 0 && (flags != 0 || offset != 0))
+        return BT_GATT_ERR(BT_ATT_ERR_NOT_SUPPORTED);
     const auto mode = (flags & BT_GATT_WRITE_FLAG_PREPARE) != 0
                           ? gattserver::zephyr::WriteMode::prepare
                       : (flags & BT_GATT_WRITE_FLAG_EXECUTE) != 0
@@ -358,7 +396,7 @@ void request_link_parity(bt_conn *connection)
 
 int start_advertising()
 {
-    if (!g_started || g_advertising)
+    if (!g_started || g_advertising || !g_bond_reset.advertisingAllowed())
     {
         return 0;
     }
@@ -391,7 +429,7 @@ int start_advertising()
     advertising_data[advertising_count++] = name_data;
 
     const bt_data scan_response[] = {name_data};
-    const int result = bt_le_adv_start(BT_LE_ADV_CONN,
+    const int result = bt_le_adv_start(BT_LE_ADV_CONN_ONE_TIME,
                                        advertising_data,
                                        advertising_count,
                                        scan_response,
@@ -414,6 +452,65 @@ void advertising_work_handler(k_work *)
 }
 
 K_WORK_DEFINE(g_advertising_work, advertising_work_handler);
+
+// bt_unpair() in this SDK discards some settings-delete errors. Confirm that
+// the bond/CCCD settings subtrees are empty without reading any key values.
+int persisted_entry(const char *, size_t len, settings_read_cb, void *, void *context) {
+    if (len != 0) *static_cast<bool *>(context) = true;
+    return 0;
+}
+struct BondResetDriver {
+    int stopAdvertising() {
+        (void)k_work_cancel(&g_advertising_work);
+        const int rc = bt_le_adv_stop();
+        if (rc == 0 || rc == -EALREADY) { g_advertising = false; return 0; }
+        return rc;
+    }
+    bool hasConnection() {
+        auto *conn = active_connection_ref();
+        if (!conn) return false;
+        bt_conn_unref(conn);
+        return true;
+    }
+    int disconnect() {
+        auto *conn = active_connection_ref();
+        if (!conn) return 0;
+        const int rc = bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        bt_conn_unref(conn);
+        return rc == -ENOTCONN ? 0 : rc;
+    }
+    int clearBonds() {
+        for (uint8_t id = 0; id < CONFIG_BT_ID_MAX; ++id) {
+            const int rc = bt_unpair(id, BT_ADDR_LE_ANY);
+            if (rc != 0) return rc;
+        }
+        refresh_bond_count();
+        if (g_bond_count.load() != 0) return -EIO;
+#if defined(CONFIG_BT_SETTINGS)
+        for (const char *subtree : {"bt/keys", "bt/ccc", "bt/sc", "bt/cf"}) {
+            bool remains = false;
+            const int rc = settings_load_subtree_direct(subtree, persisted_entry, &remains);
+            if (rc != 0 || remains) return rc != 0 ? rc : -EIO;
+        }
+#endif
+        return 0;
+    }
+    int advertise() { return start_advertising(); }
+};
+void bond_reset_work_handler(k_work *);
+K_WORK_DELAYABLE_DEFINE(g_bond_reset_work, bond_reset_work_handler);
+void bond_reset_work_handler(k_work *) {
+    BondResetDriver driver;
+    const auto result = g_bond_reset.step(driver);
+    if (result == gattserver::ResetStep::pending) {
+        if (k_work_reschedule(&g_bond_reset_work, K_MSEC(20)) >= 0) return;
+        g_bond_reset.queueFailed();
+    }
+    const auto completed = g_bond_reset_complete;
+    g_bond_reset_complete = nullptr;
+    if (completed) completed(result == gattserver::ResetStep::success);
+}
+
 
 void connected(bt_conn *connection, uint8_t error)
 {
@@ -1088,6 +1185,13 @@ void gattserver_start(const char *name)
             LOG_ERR("Connection callback registration failed: %d", result);
             return;
         }
+#if defined(CONFIG_BT_SMP)
+        result = bt_conn_auth_info_cb_register(&g_bond_callbacks);
+        if (result != 0) {
+            bt_conn_cb_unregister(&g_connection_callbacks);
+            return;
+        }
+#endif
         g_callbacks_registered = true;
     }
 
@@ -1102,6 +1206,7 @@ void gattserver_start(const char *name)
     // peers' Service Changed state is persisted by Zephyr's settings-backed
     // bond store, not by this backend.
     g_service_change_applied = g_service_change_scheduled;
+    refresh_bond_count();
     g_started = true;
     if (start_advertising() != 0)
     {
@@ -1174,4 +1279,26 @@ void gattserver_set_fast_conn(bool fast)
         LOG_WRN("Connection parameter update failed: %d", result);
     }
     bt_conn_unref(connection);
+}
+
+
+esp_err_t gattserver_bond_snapshot(gatt_bond_snapshot_t *out) {
+    if (!out) return ESP_ERR_INVALID_ARG;
+#if defined(CONFIG_BT_SMP)
+    *out = {GATT_BOND_CAP_RESET | GATT_BOND_CAP_COUNT | GATT_BOND_CAP_DELETIONS,
+            g_bond_count.load(), CONFIG_BT_MAX_PAIRED, 0xffff, 0xffff,
+            0xffffffff, g_bond_deletions.load(), g_bond_reset.successes(), g_bond_reset.failures()};
+#else
+    *out = {};
+#endif
+    return ESP_OK;
+}
+esp_err_t gattserver_reset_bonds(gatt_bond_reset_cb_t completion) {
+    if (!completion || !gattserver_is_link_encrypted()) return ESP_ERR_INVALID_STATE;
+    if (!g_bond_reset.request()) return ESP_ERR_INVALID_STATE;
+    g_bond_reset_complete = completion;
+    if (k_work_reschedule(&g_bond_reset_work, K_MSEC(20)) >= 0) return ESP_OK;
+    g_bond_reset_complete = nullptr;
+    g_bond_reset.queueFailed();
+    return ESP_FAIL;
 }

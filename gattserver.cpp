@@ -234,7 +234,7 @@ void gattserver_start(const char* name) {
     ble_hs_cfg.reset_cb = bleprph_on_reset;
     ble_hs_cfg.sync_cb = gap_bleprph_on_sync;
     ble_hs_cfg.gatts_register_cb = gatt_svr_register_cb;
-    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_hs_cfg.store_status_cb = gap_bond_store_status;
 
     ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
     ble_hs_cfg.sm_bonding = 1;
@@ -268,6 +268,7 @@ void gattserver_start(const char* name) {
     gattserver_set_name(name);
 
     ble_store_config_init();
+    gap_bond_control_init();
 
     nimble_port_freertos_init(bleprph_host_task);
 }

@@ -135,3 +135,35 @@ esp_err_t status = gattserver_register_write_cb(humidity_char, evloop->loop_hand
 | **Write Callback**  | `gattserver_register_write_cb()` | Handle client writes |
 
 ---
+
+## Bond maintenance API
+
+`gattserver_bond_snapshot` returns only operational counts and validity flags.
+Call it from a GATT read callback: ESP executes store operations on the NimBLE
+host queue; Zephyr serves atomically cached counts updated at completed bond
+mutations. Unsupported counters have clear capability bits. Nordic exposes
+bond-deleted events, not a guessed eviction counter. Counters saturate and are
+since boot, including across explicit pairing resets.
+
+`gattserver_reset_bonds` requires an encrypted link and an application-held
+exclusive activity lease. It accepts work for a backend queue and later invokes
+its completion callback. Acceptance is not deletion confirmation. Advertising
+stays disabled through disconnect and store cleanup, and stays disabled after
+failure. A caller must offer honest failure/restart recovery. The standard local
+identity and unrelated application NVS data are retained. Zephyr verifies empty
+bond/CCCD settings entries because this SDK's unpair API discards some persistence
+errors. No keys or peer identities are exposed by this API.
+
+Use `GATT_CHR_F_WRITE_SYNC` for command characteristics requiring application
+validation before the ATT response. NimBLE already validates synchronously;
+Zephyr disables prepared writes for these characteristics instead of deferring
+validation after acknowledgement. This flag changes no attribute count and does
+not add a CCCD. A read callback sharing a command buffer should use
+`gattserver_set_value` to restore its readable snapshot length after a write.
+
+Validation for the bond-maintenance change: 14 host contracts; minimal-app
+compile/link on ESP-IDF v5.4.4 (ESP32-S3) and NCS v2.9.1 (nRF5340 application core),
+with the Nordic SMP-enabled and disabled configurations. No hardware was flashed.
+The URU product's eight-phone CCCD capacity needs a separate preserving storage
+adjustment: the SDK's per-record NVS representation does not fit a full eight-phone
+subscription set plus radio calibration in its current 24 KiB partition.

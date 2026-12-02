@@ -28,7 +28,9 @@ void gatt_update_subscription_state(uint16_t conn_handle, uint16_t attr_handle,
     bool notify_enabled, bool indicate_enabled);
 void gatt_clear_subscription_state(uint16_t conn_handle);
 
-void gap_advertise(void);
+int gap_advertise(void);
+void gap_bond_control_init(void);
+int gap_bond_store_status(struct ble_store_status_event *event, void *arg);
 int gap_bleprph_event_cb(struct ble_gap_event *event, void *arg);
 void gap_bleprph_on_sync(void);
 
