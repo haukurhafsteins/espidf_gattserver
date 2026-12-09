@@ -1,0 +1,15 @@
+name: GATT contracts
+on:
+  pull_request:
+  push:
+    branches: [Nimble]
+permissions:
+  contents: read
+jobs:
+  host-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: cmake -S tests -B build-tests
+      - run: cmake --build build-tests --parallel 2
+      - run: ctest --test-dir build-tests --output-on-failure

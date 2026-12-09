@@ -539,7 +539,7 @@ int gatt_svr_init(void)
                     .uuid = &p->uuid.u,
                     .access_cb = gatt_access_cb,
                     .arg = p,
-                    .flags = p->flags,
+                    .flags = p->flags & ~GATT_CHR_F_WRITE_SYNC,
                     .val_handle = &p->handle };
                 local_char_count++;
             }

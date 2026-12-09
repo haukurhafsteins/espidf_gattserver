@@ -8,9 +8,20 @@
 #include "gattserver_priv.h"
 #include "gattserver.h"
 #include "gattserver_connection_state.hpp"
+#include "gattserver_bond_reset.hpp"
+#include "gattserver_advertising_retry.hpp"
+#include "host/ble_store.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_npl.h"
 
 static const char *TAG = "GAP";
 
+static gattserver::BondReset g_bond_reset;
+static std::atomic<uint32_t> g_bond_evictions{0}, g_bond_deletions{0};
+static ble_npl_callout g_bond_reset_work;
+static ble_npl_callout g_advertising_work;
+static gattserver::AdvertisingRetry g_advertising_retry;
+static gatt_bond_reset_cb_t g_bond_reset_complete = nullptr;
 static uint8_t own_addr_type;
 uint16_t g_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 gatt_disconnect_cb_t g_disconnect_cb = nullptr;
@@ -243,7 +254,7 @@ int gap_bleprph_event_cb(struct ble_gap_event *event, void *arg)
                     event->mtu.value);
         break;
 
-    case BLE_GAP_EVENT_REPEAT_PAIRING:
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
         /* We already have a bond with the peer, but it is attempting to
          * establish a new secure link.  This app sacrifices security for
          * convenience: just throw away the old bond and accept the new link.
@@ -252,12 +263,17 @@ int gap_bleprph_event_cb(struct ble_gap_event *event, void *arg)
         /* Delete the old bond. */
         rc = ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc);
         assert(rc == 0);
-        ble_store_util_delete_peer(&desc.peer_id_addr);
+        int before = 0, after = 0;
+        (void)ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &before);
+        rc = ble_store_util_delete_peer(&desc.peer_id_addr);
+        (void)ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &after);
+        if (rc == 0 && after < before) gattserver::saturatingIncrement(g_bond_deletions);
 
         /* Return BLE_GAP_REPEAT_PAIRING_RETRY to indicate that the host should
          * continue with the pairing operation.
          */
         return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
 
     case BLE_GAP_EVENT_PASSKEY_ACTION:
         ESP_LOGI(TAG, "PASSKEY_ACTION_EVENT started");
@@ -421,8 +437,9 @@ int gap_bleprph_event_cb(struct ble_gap_event *event, void *arg)
 //     assert(rc == 0);
 // }
 
-void gap_advertise(void)
+static int gap_advertise_once()
 {
+    if (ble_gap_adv_active()) return 0;
     struct ble_hs_adv_fields fields;
     const char *name;
     int rc;
@@ -487,7 +504,7 @@ void gap_advertise(void)
         if (rc != 0)
         {
             MODLOG_DFLT(ERROR, "error setting minimal advertisement data; rc=%d\n", rc);
-            return;
+            return rc;
         }
     }
 
@@ -504,7 +521,112 @@ void gap_advertise(void)
     if (rc != 0)
     {
         MODLOG_DFLT(ERROR, "error enabling advertisement; rc=%d\n", rc);
-        return;
+        return rc;
     }
+    return 0;
 }
+
+int gap_advertise(void) {
+    return g_advertising_retry.run(g_bond_reset.advertisingAllowed(),
+        g_conn_handle != BLE_HS_CONN_HANDLE_NONE,
+        [] { return gap_advertise_once(); },
+        [](unsigned delay) {
+            const int rc = ble_npl_callout_reset(&g_advertising_work, ble_npl_time_ms_to_ticks32(delay));
+            if (rc != 0) MODLOG_DFLT(ERROR, "advertising retry scheduling failed; rc=%d\n", rc);
+        });
+}
+static void advertising_work(ble_npl_event *) { (void)gap_advertise(); }
+
+int gap_bond_store_status(struct ble_store_status_event *event, void *arg)
+{
+    int before = 0, after = 0;
+    const bool counted = ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &before) == 0;
+    const int rc = ble_store_util_status_rr(event, arg);
+    if (counted && event->event_code == BLE_STORE_EVENT_OVERFLOW && rc == 0 &&
+        ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &after) == 0) {
+        for (int i = after; i < before; ++i) {
+            gattserver::saturatingIncrement(g_bond_evictions);
+            gattserver::saturatingIncrement(g_bond_deletions);
+        }
+    }
+    return rc;
+}
+
+esp_err_t gattserver_bond_snapshot(gatt_bond_snapshot_t *out)
+{
+    if (!out) return ESP_ERR_INVALID_ARG;
+    int bonds = 0, cccds = 0;
+    if (ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &bonds) != 0 ||
+        ble_store_util_count(BLE_STORE_OBJ_TYPE_CCCD, &cccds) != 0) return ESP_FAIL;
+    *out = {GATT_BOND_CAP_RESET | GATT_BOND_CAP_COUNT | GATT_BOND_CAP_CCCD |
+                GATT_BOND_CAP_EVICTIONS | GATT_BOND_CAP_DELETIONS,
+            static_cast<uint16_t>(bonds), MYNEWT_VAL(BLE_STORE_MAX_BONDS),
+            static_cast<uint16_t>(cccds), MYNEWT_VAL(BLE_STORE_MAX_CCCDS),
+            g_bond_evictions.load(), g_bond_deletions.load(),
+            g_bond_reset.successes(), g_bond_reset.failures()};
+    return ESP_OK;
+}
+
+namespace {
+struct BondResetDriver {
+    int stopAdvertising() {
+        const int rc = ble_gap_adv_stop();
+        return rc == BLE_HS_EALREADY ? 0 : rc;
+    }
+    bool hasConnection() { return g_conn_handle != BLE_HS_CONN_HANDLE_NONE; }
+    int disconnect() {
+        const int rc = ble_gap_terminate(g_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        return rc == BLE_HS_ENOTCONN ? 0 : rc;
+    }
+    int clearBonds() {
+        ble_addr_t peers[MYNEWT_VAL(BLE_STORE_MAX_BONDS)]{};
+        int count = 0;
+        int rc = ble_store_util_bonded_peers(peers, &count, MYNEWT_VAL(BLE_STORE_MAX_BONDS));
+        if (rc != 0) return rc;
+        for (int i = 0; i < count; ++i) {
+            rc = ble_gap_unpair(&peers[i]); // Also removes resolving-list and peer CCCDs.
+            if (rc != 0) return rc;
+            gattserver::saturatingIncrement(g_bond_deletions);
+        }
+        // Remove orphan CCCDs too, preserving the local identity and other NVS data.
+        union ble_store_key key{};
+        key.cccd.peer_addr = {}; // BLE_ADDR_ANY without the C compound literal.
+        rc = ble_store_util_delete_all(BLE_STORE_OBJ_TYPE_CCCD, &key);
+        if (rc != 0) return rc;
+        int bonds = 0, cccds = 0;
+        if (ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &bonds) != 0 ||
+            ble_store_util_count(BLE_STORE_OBJ_TYPE_CCCD, &cccds) != 0 || bonds || cccds)
+            return BLE_HS_EUNKNOWN;
+        return 0;
+    }
+    int advertise() { return gap_advertise(); }
+};
+void bond_reset_work(ble_npl_event *) {
+    BondResetDriver driver;
+    const auto result = g_bond_reset.step(driver);
+    if (result == gattserver::ResetStep::pending) {
+        if (ble_npl_callout_reset(&g_bond_reset_work, ble_npl_time_ms_to_ticks32(20)) == 0) return;
+        g_bond_reset.queueFailed(driver);
+    }
+    const auto completed = g_bond_reset_complete;
+    g_bond_reset_complete = nullptr;
+    if (completed) completed(result == gattserver::ResetStep::success);
+}
+}
+void gap_bond_control_init(void) {
+    ble_npl_callout_init(&g_advertising_work, nimble_port_get_dflt_eventq(), advertising_work, nullptr);
+    ble_npl_callout_init(&g_bond_reset_work, nimble_port_get_dflt_eventq(), bond_reset_work, nullptr);
+}
+esp_err_t gattserver_reset_bonds(gatt_bond_reset_cb_t completion) {
+    if (!completion || !gattserver_is_link_encrypted()) return ESP_ERR_INVALID_STATE;
+    if (!g_bond_reset.request()) return ESP_ERR_INVALID_STATE;
+    g_bond_reset_complete = completion;
+    // Delay lets the ATT write response leave the host before disconnection.
+    if (ble_npl_callout_reset(&g_bond_reset_work, ble_npl_time_ms_to_ticks32(20)) == 0) return ESP_OK;
+    g_bond_reset_complete = nullptr;
+    BondResetDriver driver;
+    g_bond_reset.queueFailed(driver);
+    return ESP_FAIL;
+}
+
 #endif

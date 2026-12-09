@@ -13,6 +13,12 @@ using gattserver::zephyr::uuid128_value_bytes;
 
 int main()
 {
+    const auto maintenance = build_characteristic_layout(
+        GATT_CHR_PROP_READ | GATT_CHR_PROP_WRITE | GATT_CHR_F_WRITE_ENC | GATT_CHR_F_WRITE_SYNC);
+    assert(!(maintenance.permissions & gattserver::zephyr::kPermissionPrepareWrite));
+    assert(maintenance.permissions & gattserver::zephyr::kPermissionWriteEncrypt);
+    assert(maintenance.permissions & gattserver::zephyr::kPermissionRead);
+    assert(!maintenance.has_ccc && maintenance.attribute_count == 2);
     const CharacteristicLayout readable =
         build_characteristic_layout(GATT_CHR_PROP_READ);
     assert(readable.properties == GATT_CHR_PROP_READ);

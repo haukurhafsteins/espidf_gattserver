@@ -102,3 +102,13 @@ target_include_directories(gatt_zephyr_notify_retry_test PRIVATE
 )
 
 add_test(NAME gatt_zephyr_notify_retry_test COMMAND gatt_zephyr_notify_retry_test)
+
+add_executable(gatt_bond_reset_test bond_reset_test.cpp)
+target_compile_features(gatt_bond_reset_test PRIVATE cxx_std_17)
+target_include_directories(gatt_bond_reset_test PRIVATE ..)
+add_test(NAME gatt_bond_reset_test COMMAND gatt_bond_reset_test)
+
+add_executable(gatt_advertising_retry_test advertising_retry_test.cpp)
+target_compile_features(gatt_advertising_retry_test PRIVATE cxx_std_17)
+target_include_directories(gatt_advertising_retry_test PRIVATE ..)
+add_test(NAME gatt_advertising_retry_test COMMAND gatt_advertising_retry_test)

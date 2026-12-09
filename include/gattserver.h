@@ -192,3 +192,28 @@ bool gattserver_synced(void);
 // restores the power-saving interval. No-op if nothing is connected. The central
 // (e.g. iOS) may accept or reject the request per its own rules.
 void gattserver_set_fast_conn(bool fast);
+
+// Operational counts only. Call snapshots from a GATT read callback; the backend
+// serializes store access or serves a cached completed-operation snapshot.
+#define GATT_BOND_CAP_RESET 0x0001u
+#define GATT_BOND_CAP_COUNT 0x0002u
+#define GATT_BOND_CAP_CCCD 0x0004u
+#define GATT_BOND_CAP_EVICTIONS 0x0008u
+#define GATT_BOND_CAP_DELETIONS 0x0010u
+typedef struct {
+    uint16_t capabilities;
+    uint16_t bond_count, bond_capacity;
+    uint16_t cccd_count, cccd_capacity;
+    uint32_t eviction_count, bond_delete_count, reset_count, reset_failure_count;
+} gatt_bond_snapshot_t;
+typedef void (*gatt_bond_reset_cb_t)(bool success);
+esp_err_t gattserver_bond_snapshot(gatt_bond_snapshot_t *out);
+// Must be called on an encrypted link after the application's exclusive
+// maintenance lease is acquired. Acceptance is not proof of durable completion.
+// Completion runs outside the GATT callback. A failure keeps advertising stopped.
+esp_err_t gattserver_reset_bonds(gatt_bond_reset_cb_t completion);
+
+// Application validation must complete before the ATT response. Zephyr rejects
+// prepared/execute writes for this flag because it otherwise defers callbacks.
+// NimBLE already completes its application callback synchronously.
+#define GATT_CHR_F_WRITE_SYNC 0x80000000u

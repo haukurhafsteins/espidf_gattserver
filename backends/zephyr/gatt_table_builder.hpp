@@ -51,7 +51,8 @@ constexpr CharacteristicLayout build_characteristic_layout(
     if ((properties &
          (GATT_CHR_PROP_WRITE | GATT_CHR_PROP_WRITE_NO_RSP)) != 0)
     {
-        permissions |= kPermissionWrite | kPermissionPrepareWrite;
+        permissions |= kPermissionWrite;
+        if ((flags & GATT_CHR_F_WRITE_SYNC) == 0) permissions |= kPermissionPrepareWrite;
         if ((flags & GATT_CHR_F_WRITE_ENC) != 0)
             permissions |= kPermissionWriteEncrypt;
     }
