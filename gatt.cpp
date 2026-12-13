@@ -442,11 +442,22 @@ esp_err_t gatt_set_value(
 
 bool gatt_is_notify_subscribed(gatt_param_handle_t handle)
 {
-    // Mirrors the gate in gatt_notify(): "subscribed" means a peer has enabled
-    // notifications AND is currently connected, i.e. a notify would actually go
-    // out. Lets callers skip expensive payload generation when nobody listens.
+    // Keep the subscription-only contract; readiness also checks live security.
     return handle && handle->notify_subscribed &&
            handle->subscribed_conn_handle != BLE_HS_CONN_HANDLE_NONE;
+}
+
+bool gatt_is_notify_ready(gatt_param_handle_t handle)
+{
+    if (!handle || !handle->notify_subscribed)
+        return false;
+    const uint16_t connection_handle = handle->subscribed_conn_handle;
+    if (connection_handle == BLE_HS_CONN_HANDLE_NONE)
+        return false;
+    struct ble_gap_conn_desc connection{};
+    return ble_gap_conn_find(connection_handle, &connection) == 0 &&
+           ((handle->flags & GATT_CHR_F_NOTIFY_INDICATE_ENC) == 0 ||
+            connection.sec_state.encrypted);
 }
 
 esp_err_t gatt_schedule_service_changed(

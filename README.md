@@ -199,6 +199,13 @@ subscription or an earlier encrypted connection does not satisfy the gate.
 Zephyr checks again after a serialization wait and before every transient retry;
 security lost during either returns an error without another stack send.
 `gattserver_is_notify_subscribed` remains a subscription query, not encryption proof.
+Use `gattserver_is_notify_ready(handle)` for owner admission: it checks the actual
+destination's subscription and the characteristic's encryption requirement.
+Public notifications are ready on an unencrypted connected/subscribed link.
+This is an advisory snapshot; sending always checks security again. A security
+refusal after a Zephyr wait or retry also returns `ESP_ERR_INVALID_STATE`, so
+owners can use their existing no-listener path without misclassifying it as a
+transport failure.
 
 This requires link encryption, not peer admission or authenticated Just Works
 pairing. Applications choose which characteristics to protect; this library

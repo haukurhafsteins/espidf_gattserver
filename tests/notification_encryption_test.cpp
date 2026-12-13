@@ -204,17 +204,92 @@ void test_zephyr() {
     sends = 0;
     link.security = BT_SECURITY_L2;
     lose_security_on_lock = true;
-    assert(zephyr::gattserver_notify_serialized(&characteristic, &payload, 1) != ESP_OK);
+    assert(zephyr::gattserver_notify_serialized(&characteristic, &payload, 1) == ESP_ERR_INVALID_STATE);
     assert(sends == 0 && references == 0);
     lose_security_on_lock = false;
     link.security = BT_SECURITY_L2;
     transient_then_lose_security = true;
-    assert(zephyr::gattserver_notify_reliable(&characteristic, &payload, 1) != ESP_OK);
+    assert(zephyr::gattserver_notify_reliable(&characteristic, &payload, 1) == ESP_ERR_INVALID_STATE);
     assert(sends == 1 && references == 0); // Retry must recheck security.
     transient_then_lose_security = false;
 }
 
+void test_esp_readiness() {
+    using namespace esp;
+    esp::gatt_param_t characteristic;
+    connected = true;
+    encrypted = false;
+    lookup_fails = false;
+    current_connection = 7;
+    change_subscription_on_lookup = nullptr;
+    assert(!gatt_is_notify_ready(nullptr));
+    assert(!gatt_is_notify_ready(&characteristic));
+    characteristic.flags = GATT_CHR_PROP_NOTIFY; // Public battery needs no pairing.
+    assert(gatt_is_notify_ready(&characteristic));
+    characteristic.flags |= kProtected;
+    encrypted = true;
+    assert(gatt_is_notify_ready(&characteristic));
+    characteristic.notify_subscribed = false;
+    assert(!gatt_is_notify_ready(&characteristic));
+    characteristic.notify_subscribed = true;
+    connected = false;
+    assert(!gatt_is_notify_ready(&characteristic));
+    characteristic.flags = GATT_CHR_PROP_NOTIFY;
+    assert(!gatt_is_notify_ready(&characteristic)); // Public still needs a live link.
+    characteristic.flags |= kProtected;
+    connected = true;
+    encrypted = false; // Restored CCCD on a new link with the same numeric handle.
+    assert(!gatt_is_notify_ready(&characteristic));
+    encrypted = true;
+    current_connection = 8; // Another encrypted peer must not authorize this target.
+    assert(!gatt_is_notify_ready(&characteristic));
+    current_connection = 7;
+    lookup_fails = true;
+    assert(!gatt_is_notify_ready(&characteristic));
+    lookup_fails = false;
+    characteristic.subscribed_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    assert(!gatt_is_notify_ready(&characteristic));
+    characteristic.subscribed_conn_handle = 7;
+    assert(gatt_is_notify_ready(&characteristic));
+    const int sends_before = sends;
+    encrypted = false; // The readiness snapshot is not a send authorization token.
+    assert(gatt_notify(&characteristic, &payload, 1) == ESP_ERR_INVALID_STATE);
+    assert(sends == sends_before);
+}
+
+void test_zephyr_readiness() {
+    using namespace zephyr;
+    zephyr::gatt_param_t characteristic;
+    connected = subscribed = true;
+    link.security = BT_SECURITY_L1;
+    assert(!zephyr::gattserver_is_notify_ready(nullptr));
+    assert(!zephyr::gattserver_is_notify_ready(&characteristic));
+    characteristic.flags = GATT_CHR_PROP_NOTIFY;
+    assert(zephyr::gattserver_is_notify_ready(&characteristic));
+    characteristic.flags |= kProtected;
+    link.security = BT_SECURITY_L2;
+    assert(zephyr::gattserver_is_notify_ready(&characteristic));
+    subscribed = false;
+    assert(!zephyr::gattserver_is_notify_ready(&characteristic));
+    subscribed = true;
+    connected = false;
+    assert(!zephyr::gattserver_is_notify_ready(&characteristic));
+    connected = true;
+    link.security = BT_SECURITY_L1;
+    assert(!zephyr::gattserver_is_notify_ready(&characteristic));
+    characteristic.value_attr = nullptr;
+    link.security = BT_SECURITY_L2;
+    assert(!zephyr::gattserver_is_notify_ready(&characteristic));
+    characteristic.value_attr = &attribute;
+    assert(zephyr::gattserver_is_notify_ready(&characteristic));
+    const int sends_before = sends;
+    link.security = BT_SECURITY_L1;
+    assert(zephyr::gattserver_notify(&characteristic, &payload, 1) == ESP_ERR_INVALID_STATE);
+    assert(sends == sends_before);
+    assert(references == 0);
+}
+
 int main(int argc, char **argv) {
-    if (argc == 1 || std::strcmp(argv[1], "esp") == 0) test_esp();
-    if (argc == 1 || std::strcmp(argv[1], "zephyr") == 0) test_zephyr();
+    if (argc == 1 || std::strcmp(argv[1], "esp") == 0) { test_esp(); test_esp_readiness(); }
+    if (argc == 1 || std::strcmp(argv[1], "zephyr") == 0) { test_zephyr(); test_zephyr_readiness(); }
 }

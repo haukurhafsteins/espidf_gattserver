@@ -36,6 +36,10 @@ static_assert(std::is_same_v<
               decltype(&gattserver_notify_custom),
               esp_err_t (*)(gatt_param_handle_t, const void *, size_t)>);
 
+static_assert(std::is_same_v<
+              decltype(&gattserver_is_notify_ready),
+              bool (*)(gatt_param_handle_t)>);
+
 int main()
 {
     return 0;

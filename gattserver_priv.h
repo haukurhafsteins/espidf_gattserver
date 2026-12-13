@@ -16,6 +16,7 @@ esp_err_t gatt_notify_custom(
 esp_err_t gatt_set_value(
     gatt_param_handle_t handle, const void *new_value, size_t len);
 bool gatt_is_notify_subscribed(gatt_param_handle_t handle);
+bool gatt_is_notify_ready(gatt_param_handle_t handle);
 esp_err_t gatt_schedule_service_changed(
     uint16_t start_handle, uint16_t end_handle);
 bool gatt_service_changed_applied(void);

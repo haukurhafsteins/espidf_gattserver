@@ -20,10 +20,11 @@ def main() -> None:
     esp = (root / "gatt.cpp").read_text()
     zephyr = (root / "backends/zephyr/gattserver_zephyr.cpp").read_text()
     groups = [
-        ("esp", esp, ["esp_err_t gatt_notify(", "esp_err_t gatt_notify_custom("]),
+        ("esp", esp, ["esp_err_t gatt_notify(", "esp_err_t gatt_notify_custom(", "bool gatt_is_notify_ready("]),
         ("zephyr", zephyr, ["esp_err_t notify_payload(",
             "esp_err_t gattserver_notify(", "esp_err_t gattserver_notify_reliable(",
-            "esp_err_t gattserver_notify_serialized(", "esp_err_t gattserver_notify_custom("]),
+            "esp_err_t gattserver_notify_serialized(", "esp_err_t gattserver_notify_custom(",
+            "bool gattserver_is_notify_ready("]),
     ]
     result = []
     for namespace, source, signatures in groups:

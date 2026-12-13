@@ -199,6 +199,11 @@ bool gattserver_is_notify_subscribed(gatt_param_handle_t handle)
     return gatt_is_notify_subscribed(handle);
 }
 
+bool gattserver_is_notify_ready(gatt_param_handle_t handle)
+{
+    return gatt_is_notify_ready(handle);
+}
+
 int gattserver_get_available_notify_buffers(void)
 {
     return os_msys_num_free();

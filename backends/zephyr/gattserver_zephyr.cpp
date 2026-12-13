@@ -838,7 +838,9 @@ esp_err_t notify_payload(
             : attempt();
     }
     bt_conn_unref(connection);
-    return result_to_esp(result);
+    // Preserve readiness refusal across waits/retries so owners can take their
+    // no-listener path instead of consuming a transport-failure retry budget.
+    return result == -EACCES ? ESP_ERR_INVALID_STATE : result_to_esp(result);
 }
 
 } // namespace
@@ -1121,6 +1123,20 @@ bool gattserver_is_notify_subscribed(gatt_param_handle_t handle)
         connection, handle->value_attr, BT_GATT_CCC_NOTIFY);
     bt_conn_unref(connection);
     return subscribed;
+}
+
+bool gattserver_is_notify_ready(gatt_param_handle_t handle)
+{
+    if (handle == nullptr || handle->value_attr == nullptr)
+        return false;
+    bt_conn *connection = active_connection_ref();
+    if (connection == nullptr)
+        return false;
+    const bool ready = bt_gatt_is_subscribed(
+                           connection, handle->value_attr, BT_GATT_CCC_NOTIFY) &&
+                       notification_link_ready(handle, connection);
+    bt_conn_unref(connection);
+    return ready;
 }
 
 int gattserver_get_available_notify_buffers(void)
