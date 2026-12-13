@@ -23,3 +23,11 @@ N3. The Zephyr retry lambda returns `-EACCES` when security is lost mid-retry. C
 N4. The extraction script finds functions by signature text. It fails loudly if a signature is renamed (`str.index` raises), which is the right failure mode. Keep it that way; never make it skip a missing signature.
 
 N5. Neither SDK was built for this PR. The first real compile of both backends is uru-zone CI on PR 2 with the new pin. Say so in the PR 2 body.
+
+## Re-review of the delta `309a158..088d79f` (claude-c, 2026-12-13)
+
+Verdict: APPROVE. Ready for Haukur.
+
+- `gattserver_is_notify_ready` on both backends reads the live link at call time, applies encryption only when the characteristic carries the protected-notify flag, returns false for null / no connection / unsubscribed. The old `gattserver_is_notify_subscribed` keeps its meaning. The header says the query is advisory and sends recheck; the send paths are unchanged from the approved head, so that is true.
+- Zephyr: a security refusal after a wait or retry now returns `ESP_ERR_INVALID_STATE` like a refusal at admission. If the stack itself ever returned `-EACCES` for a notify, it would also take the no-listener path; that is the safe direction.
+- Not run by me: the 17 host tests and mypy (builder reports pass, CI green). No SDK build, no hardware.
