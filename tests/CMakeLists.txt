@@ -112,3 +112,19 @@ add_executable(gatt_advertising_retry_test advertising_retry_test.cpp)
 target_compile_features(gatt_advertising_retry_test PRIVATE cxx_std_17)
 target_include_directories(gatt_advertising_retry_test PRIVATE ..)
 add_test(NAME gatt_advertising_retry_test COMMAND gatt_advertising_retry_test)
+
+# Exercise the production send bodies with deterministic host-API fakes.
+add_custom_command(
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/notification_backends.inc"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/extract_notification_backends.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/notification_backends.inc"
+    DEPENDS extract_notification_backends.py ../gatt.cpp ../backends/zephyr/gattserver_zephyr.cpp
+)
+add_executable(gatt_notification_encryption_test notification_encryption_test.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/notification_backends.inc")
+target_compile_features(gatt_notification_encryption_test PRIVATE cxx_std_17)
+target_compile_options(gatt_notification_encryption_test PRIVATE -Wall -Wextra -Werror)
+target_include_directories(gatt_notification_encryption_test PRIVATE
+    .. ../include stubs "${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME gatt_esp_notification_encryption_test COMMAND gatt_notification_encryption_test esp)
+add_test(NAME gatt_zephyr_notification_encryption_test COMMAND gatt_notification_encryption_test zephyr)

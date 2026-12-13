@@ -45,6 +45,9 @@ typedef struct
 typedef uint32_t gatt_chr_flags_t;
 #define GATT_CHR_F_READ_ENC 0x00000200u
 #define GATT_CHR_F_WRITE_ENC 0x00001000u
+// Protect CCCD writes and every notification send on the destination link.
+// Independent of READ_ENC: also supports notify-only characteristics.
+#define GATT_CHR_F_NOTIFY_INDICATE_ENC 0x00008000u
 
 typedef enum
 {

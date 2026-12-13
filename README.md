@@ -174,3 +174,37 @@ The URU product's bond capacity needs a separate scope decision: the SDK's per-r
 subscription set plus radio calibration in its current 24 KiB partition. A lower
 bond limit using unchanged persistence is under consideration; no migration is
 part of this dependency.
+
+
+## Encrypted notifications
+
+Add `GATT_CHR_F_NOTIFY_INDICATE_ENC` to a characteristic's registration flags
+when its notifications require an encrypted link. This flag requires encryption
+for CCCD writes on NimBLE and Zephyr, and gates every backend notification send
+on the destination connection's current security state. It also works for
+notify-only characteristics. Use `GATT_CHR_F_READ_ENC` and `GATT_CHR_F_WRITE_ENC`
+separately for readable and writable values.
+
+For example, a protected readable notification uses
+`GATT_CHR_PROP_READ | GATT_CHR_PROP_NOTIFY | GATT_CHR_F_READ_ENC | GATT_CHR_F_NOTIFY_INDICATE_ENC`.
+Setting security flags does not add attributes or change their order.
+CCCD reads remain public protocol metadata; protected CCCD writes are refused
+until encryption completes.
+
+A connected subscriber without encryption gets `ESP_ERR_INVALID_STATE` instead
+of a send. Disconnected/unsubscribed calls keep their existing no-send behavior.
+Normal sends still update the readable value first; custom sends never update it.
+No payload is queued for later delivery when the gate refuses a send. A restored
+subscription or an earlier encrypted connection does not satisfy the gate.
+Zephyr checks again after a serialization wait and before every transient retry;
+security lost during either returns an error without another stack send.
+`gattserver_is_notify_subscribed` remains a subscription query, not encryption proof.
+
+This requires link encryption, not peer admission or authenticated Just Works
+pairing. Applications choose which characteristics to protect; this library
+change alone does not classify existing application registrations.
+
+The host suite compiles production notification function bodies against fake
+stack APIs and exercises both backends, including reconnects, restored CCCDs,
+custom sends, retry/wait security loss and public notifications. Full SDK builds
+and real-phone pairing/advertising tests remain application integration checks.

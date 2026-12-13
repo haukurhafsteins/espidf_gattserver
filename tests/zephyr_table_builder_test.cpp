@@ -124,5 +124,26 @@ int main()
     };
     assert(uuid128_value_bytes(device_log_uuid) == expected_device_log_bytes);
 
+    // Security changes must not alter properties, CCCD count or handles.
+    const auto public_notify = build_characteristic_layout(GATT_CHR_PROP_NOTIFY);
+    assert(public_notify.ccc_permissions == (zp::kPermissionRead | zp::kPermissionWrite));
+    for (const auto property : {GATT_CHR_PROP_NOTIFY, GATT_CHR_PROP_INDICATE})
+    {
+        const auto protected_notify = build_characteristic_layout(
+            property | GATT_CHR_F_NOTIFY_INDICATE_ENC);
+        assert(protected_notify.properties == property);
+        assert(protected_notify.permissions == zp::kPermissionNone);
+        assert(protected_notify.ccc_permissions ==
+               (zp::kPermissionRead | zp::kPermissionWrite | zp::kPermissionWriteEncrypt));
+        assert(protected_notify.attribute_count == public_notify.attribute_count);
+    }
+    assert(readable.ccc_permissions == zp::kPermissionNone);
+    const auto protected_read_notify = build_characteristic_layout(
+        GATT_CHR_PROP_READ | GATT_CHR_PROP_NOTIFY | GATT_CHR_F_READ_ENC |
+        GATT_CHR_F_NOTIFY_INDICATE_ENC);
+    assert(protected_read_notify.properties == read_notify_enc.properties);
+    assert(protected_read_notify.permissions == read_notify_enc.permissions);
+    assert(protected_read_notify.attribute_count == read_notify_enc.attribute_count);
+    assert(protected_read_notify.ccc_permissions & zp::kPermissionWriteEncrypt);
     return 0;
 }

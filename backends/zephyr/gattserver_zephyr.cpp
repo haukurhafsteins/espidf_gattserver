@@ -687,7 +687,7 @@ int register_services()
                     .write = bt_gatt_attr_write_ccc,
                     .user_data = &param.ccc,
                     .handle = 0,
-                    .perm = BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+                    .perm = layout.ccc_permissions,
                 };
             }
         }
@@ -723,6 +723,12 @@ void unregister_services()
     }
 }
 
+static bool notification_link_ready(gatt_param_handle_t handle, bt_conn *connection)
+{
+    return (handle->flags & GATT_CHR_F_NOTIFY_INDICATE_ENC) == 0 ||
+           bt_conn_get_security(connection) >= BT_SECURITY_L2;
+}
+
 esp_err_t notify_payload(
     gatt_param_handle_t handle,
     const void *value,
@@ -748,7 +754,16 @@ esp_err_t notify_payload(
         return ESP_OK;
     }
 
+    if (!notification_link_ready(handle, connection))
+    {
+        bt_conn_unref(connection);
+        return ESP_ERR_INVALID_STATE;
+    }
+
     const auto attempt = [&] {
+        // A transient retry can run after this link loses its security.
+        if (!notification_link_ready(handle, connection))
+            return -EACCES;
         const int result = bt_gatt_notify(
             connection,
             handle->value_attr,
@@ -763,7 +778,12 @@ esp_err_t notify_payload(
     {
         k_mutex_lock(&g_serialized_notify_mutex, K_FOREVER);
         k_sem_reset(&g_serialized_notify_complete);
-        if (!atomic_cas(
+        // Recheck after waiting for another serialized notification to finish.
+        if (!notification_link_ready(handle, connection))
+        {
+            result = -EACCES;
+        }
+        else if (!atomic_cas(
                 &g_serialized_notify_state,
                 SERIALIZED_NOTIFY_IDLE,
                 SERIALIZED_NOTIFY_WAITING))

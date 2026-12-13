@@ -94,6 +94,20 @@ class ZephyrBackendContractTest(unittest.TestCase):
 
 
 class ZephyrEncryptionContractTest(unittest.TestCase):
+    def test_cccd_uses_computed_security_permissions(self) -> None:
+        source = (ROOT / "backends/zephyr/gattserver_zephyr.cpp").read_text()
+        ccc = source[source.index("if (layout.has_ccc)"):]
+        ccc = ccc[:ccc.index("service.service.attrs")]
+        self.assertIn(".perm = layout.ccc_permissions,", ccc)
+        self.assertNotIn(".perm = BT_GATT_PERM_READ | BT_GATT_PERM_WRITE", ccc)
+
+    def test_esp_cccd_security_bit_matches_the_sdk(self) -> None:
+        source = (ROOT / "gattserver.cpp").read_text()
+        self.assertIn(
+            "static_assert(GATT_CHR_F_NOTIFY_INDICATE_ENC == BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC);",
+            source,
+        )
+
     def test_declared_encryption_is_enforced_not_deferred(self) -> None:
         builder = (ROOT / "backends" / "zephyr" / "gatt_table_builder.hpp").read_text(
             encoding="utf-8"
