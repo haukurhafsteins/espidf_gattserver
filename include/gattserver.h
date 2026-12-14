@@ -45,6 +45,9 @@ typedef struct
 typedef uint32_t gatt_chr_flags_t;
 #define GATT_CHR_F_READ_ENC 0x00000200u
 #define GATT_CHR_F_WRITE_ENC 0x00001000u
+// Protect CCCD writes and every notification send on the destination link.
+// Independent of READ_ENC: also supports notify-only characteristics.
+#define GATT_CHR_F_NOTIFY_INDICATE_ENC 0x00008000u
 
 typedef enum
 {
@@ -154,10 +157,13 @@ esp_err_t gattserver_notify_uint32(gatt_param_handle_t handle, uint32_t value);
 esp_err_t gattserver_notify_bool(gatt_param_handle_t handle, bool value);
 esp_err_t gattserver_notify_float(gatt_param_handle_t handle, float value);
 
-// True when a peer has notifications enabled on this characteristic and is
-// connected (i.e. a notify would actually be sent). Use to skip generating a
-// payload nobody is subscribed to receive.
+// True when a peer has notifications enabled and a connection is recorded.
+// This subscription query does not prove that protected sends are ready.
 bool gattserver_is_notify_subscribed(gatt_param_handle_t handle);
+// True when the actual destination is connected and subscribed, and its link
+// meets this characteristic's notification encryption requirement. Public
+// characteristics need no encryption. Advisory snapshot only: sends recheck.
+bool gattserver_is_notify_ready(gatt_param_handle_t handle);
 
 // Number of stack buffers currently available for outgoing notifications.
 // Backends without an equivalent pool metric return 0 so callers fail closed.

@@ -23,6 +23,7 @@ struct CharacteristicLayout
 {
     uint8_t properties;
     uint16_t permissions;
+    uint16_t ccc_permissions;
     bool has_ccc;
     size_t attribute_count;
 };
@@ -60,9 +61,18 @@ constexpr CharacteristicLayout build_characteristic_layout(
     const bool has_ccc =
         (properties & (GATT_CHR_PROP_NOTIFY | GATT_CHR_PROP_INDICATE)) != 0;
 
+    uint16_t ccc_permissions = kPermissionNone;
+    if (has_ccc)
+    {
+        ccc_permissions = kPermissionRead | kPermissionWrite;
+        if ((flags & GATT_CHR_F_NOTIFY_INDICATE_ENC) != 0)
+            ccc_permissions |= kPermissionWriteEncrypt;
+    }
+
     return {
         properties,
         permissions,
+        ccc_permissions,
         has_ccc,
         static_cast<size_t>(has_ccc ? 3 : 2),
     };

@@ -687,7 +687,7 @@ int register_services()
                     .write = bt_gatt_attr_write_ccc,
                     .user_data = &param.ccc,
                     .handle = 0,
-                    .perm = BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+                    .perm = layout.ccc_permissions,
                 };
             }
         }
@@ -723,6 +723,12 @@ void unregister_services()
     }
 }
 
+static bool notification_link_ready(gatt_param_handle_t handle, bt_conn *connection)
+{
+    return (handle->flags & GATT_CHR_F_NOTIFY_INDICATE_ENC) == 0 ||
+           bt_conn_get_security(connection) >= BT_SECURITY_L2;
+}
+
 esp_err_t notify_payload(
     gatt_param_handle_t handle,
     const void *value,
@@ -748,7 +754,16 @@ esp_err_t notify_payload(
         return ESP_OK;
     }
 
+    if (!notification_link_ready(handle, connection))
+    {
+        bt_conn_unref(connection);
+        return ESP_ERR_INVALID_STATE;
+    }
+
     const auto attempt = [&] {
+        // A transient retry can run after this link loses its security.
+        if (!notification_link_ready(handle, connection))
+            return -EACCES;
         const int result = bt_gatt_notify(
             connection,
             handle->value_attr,
@@ -763,7 +778,12 @@ esp_err_t notify_payload(
     {
         k_mutex_lock(&g_serialized_notify_mutex, K_FOREVER);
         k_sem_reset(&g_serialized_notify_complete);
-        if (!atomic_cas(
+        // Recheck after waiting for another serialized notification to finish.
+        if (!notification_link_ready(handle, connection))
+        {
+            result = -EACCES;
+        }
+        else if (!atomic_cas(
                 &g_serialized_notify_state,
                 SERIALIZED_NOTIFY_IDLE,
                 SERIALIZED_NOTIFY_WAITING))
@@ -818,7 +838,9 @@ esp_err_t notify_payload(
             : attempt();
     }
     bt_conn_unref(connection);
-    return result_to_esp(result);
+    // Preserve readiness refusal across waits/retries so owners can take their
+    // no-listener path instead of consuming a transport-failure retry budget.
+    return result == -EACCES ? ESP_ERR_INVALID_STATE : result_to_esp(result);
 }
 
 } // namespace
@@ -1101,6 +1123,20 @@ bool gattserver_is_notify_subscribed(gatt_param_handle_t handle)
         connection, handle->value_attr, BT_GATT_CCC_NOTIFY);
     bt_conn_unref(connection);
     return subscribed;
+}
+
+bool gattserver_is_notify_ready(gatt_param_handle_t handle)
+{
+    if (handle == nullptr || handle->value_attr == nullptr)
+        return false;
+    bt_conn *connection = active_connection_ref();
+    if (connection == nullptr)
+        return false;
+    const bool ready = bt_gatt_is_subscribed(
+                           connection, handle->value_attr, BT_GATT_CCC_NOTIFY) &&
+                       notification_link_ready(handle, connection);
+    bt_conn_unref(connection);
+    return ready;
 }
 
 int gattserver_get_available_notify_buffers(void)

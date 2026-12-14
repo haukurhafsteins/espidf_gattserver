@@ -48,6 +48,7 @@ static_assert(GATT_CHR_PROP_NOTIFY == BLE_GATT_CHR_PROP_NOTIFY);
 static_assert(GATT_CHR_PROP_INDICATE == BLE_GATT_CHR_PROP_INDICATE);
 static_assert(GATT_CHR_F_READ_ENC == BLE_GATT_CHR_F_READ_ENC);
 static_assert(GATT_CHR_F_WRITE_ENC == BLE_GATT_CHR_F_WRITE_ENC);
+static_assert(GATT_CHR_F_NOTIFY_INDICATE_ENC == BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC);
 static_assert(sizeof(gatt_chr_flags_t) == sizeof(ble_gatt_chr_flags));
 static_assert(GATT_WRITE_OK == 0);
 static_assert(GATT_WRITE_ERR_UNLIKELY == BLE_ATT_ERR_UNLIKELY);
@@ -196,6 +197,11 @@ esp_err_t gattserver_set_value(
 bool gattserver_is_notify_subscribed(gatt_param_handle_t handle)
 {
     return gatt_is_notify_subscribed(handle);
+}
+
+bool gattserver_is_notify_ready(gatt_param_handle_t handle)
+{
+    return gatt_is_notify_ready(handle);
 }
 
 int gattserver_get_available_notify_buffers(void)

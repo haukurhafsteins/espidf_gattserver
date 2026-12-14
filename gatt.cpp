@@ -335,6 +335,17 @@ gatt_service_handle_t gatt_register_service(const ble_uuid_any_t uuid)
     return svc;
 }
 
+// Look up the actual subscribed link at every send. A bond or a restored CCCD
+// is not proof that this connection has finished encryption.
+static bool notification_link_ready(gatt_param_handle_t handle, uint16_t connection_handle)
+{
+    if ((handle->flags & GATT_CHR_F_NOTIFY_INDICATE_ENC) == 0)
+        return true;
+    struct ble_gap_conn_desc connection{};
+    return ble_gap_conn_find(connection_handle, &connection) == 0 &&
+           connection.sec_state.encrypted;
+}
+
 esp_err_t gatt_notify(gatt_param_handle_t handle, const void* new_value, size_t len)
 {
     int rc;
@@ -342,15 +353,19 @@ esp_err_t gatt_notify(gatt_param_handle_t handle, const void* new_value, size_t 
     if (setResult != ESP_OK)
         return setResult;
     
-    if (!handle->notify_subscribed || handle->subscribed_conn_handle == BLE_HS_CONN_HANDLE_NONE)
+    const uint16_t connection_handle = handle->subscribed_conn_handle;
+    if (!handle->notify_subscribed || connection_handle == BLE_HS_CONN_HANDLE_NONE)
     {
         return ESP_OK;
     }
 
-    rc = ble_gatts_notify(handle->subscribed_conn_handle, handle->handle);
+    if (!notification_link_ready(handle, connection_handle))
+        return ESP_ERR_INVALID_STATE;
+
+    rc = ble_gatts_notify(connection_handle, handle->handle);
     if (rc != 0 && rc != BLE_HS_ENOTCONN) {
         switch (g_notify_log_limiter.recordFailure(
-                    handle->subscribed_conn_handle))
+                    connection_handle))
         {
         case GattNotifyLogLimiter::Decision::individual:
             RTOS_LOGW(
@@ -363,7 +378,7 @@ esp_err_t gatt_notify(gatt_param_handle_t handle, const void* new_value, size_t 
             RTOS_LOGW(
                 BLE,
                 "Notify rc failures suppressed conn=%u",
-                static_cast<unsigned int>(handle->subscribed_conn_handle));
+                static_cast<unsigned int>(connection_handle));
             break;
         case GattNotifyLogLimiter::Decision::suppressed:
             break;
@@ -379,11 +394,15 @@ esp_err_t gatt_notify_custom(
     if (!handle || (len != 0 && value == nullptr) || len > UINT16_MAX)
         return ESP_ERR_INVALID_ARG;
 
+    const uint16_t connection_handle = handle->subscribed_conn_handle;
     if (!handle->notify_subscribed ||
-        handle->subscribed_conn_handle == BLE_HS_CONN_HANDLE_NONE)
+        connection_handle == BLE_HS_CONN_HANDLE_NONE)
     {
         return ESP_OK;
     }
+
+    if (!notification_link_ready(handle, connection_handle))
+        return ESP_ERR_INVALID_STATE;
 
     struct os_mbuf *payload =
         ble_hs_mbuf_from_flat(value, static_cast<uint16_t>(len));
@@ -391,7 +410,7 @@ esp_err_t gatt_notify_custom(
         return ESP_ERR_NO_MEM;
 
     const int rc = ble_gatts_notify_custom(
-        handle->subscribed_conn_handle, handle->handle, payload);
+        connection_handle, handle->handle, payload);
     if (rc != 0 && rc != BLE_HS_ENOTCONN)
     {
         printf(
@@ -423,11 +442,22 @@ esp_err_t gatt_set_value(
 
 bool gatt_is_notify_subscribed(gatt_param_handle_t handle)
 {
-    // Mirrors the gate in gatt_notify(): "subscribed" means a peer has enabled
-    // notifications AND is currently connected, i.e. a notify would actually go
-    // out. Lets callers skip expensive payload generation when nobody listens.
+    // Keep the subscription-only contract; readiness also checks live security.
     return handle && handle->notify_subscribed &&
            handle->subscribed_conn_handle != BLE_HS_CONN_HANDLE_NONE;
+}
+
+bool gatt_is_notify_ready(gatt_param_handle_t handle)
+{
+    if (!handle || !handle->notify_subscribed)
+        return false;
+    const uint16_t connection_handle = handle->subscribed_conn_handle;
+    if (connection_handle == BLE_HS_CONN_HANDLE_NONE)
+        return false;
+    struct ble_gap_conn_desc connection{};
+    return ble_gap_conn_find(connection_handle, &connection) == 0 &&
+           ((handle->flags & GATT_CHR_F_NOTIFY_INDICATE_ENC) == 0 ||
+            connection.sec_state.encrypted);
 }
 
 esp_err_t gatt_schedule_service_changed(
